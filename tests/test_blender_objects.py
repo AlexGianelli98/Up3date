@@ -15,7 +15,7 @@ from Up3date.blender.material import (
 )
 from Up3date.models.city_objects import Building, BuildingPart, GenericCityObject
 from Up3date.models.cityjson import CityJSONDocument, Transform
-from Up3date.models.geomprimitives import MultiSurface
+from Up3date.models.geomprimitives import MultiPoint, MultiSurface
 
 
 class FakeBlenderObject(dict):
@@ -114,16 +114,15 @@ def test_load_data_deserializes_cityjson(tmp_path):
     assert parser.document.city_objects == {}
 
 
-def test_parse_geometry_builds_mesh_and_properties(monkeypatch):
+def test_build_geometry_creates_mesh_data_without_object(monkeypatch):
     parser = importer.CityJSONImporter("city.json", "CITY_OBJECTS")
     parser.vertices = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
     parser.material_factory = SimpleNamespace(
         get_materials=lambda **_kwargs: (["material"], [0])
     )
-    created = FakeBlenderObject()
     captured = {}
 
-    def create_mesh_object(
+    def create_mesh_data(
         name, vertices, faces, materials, material_indices, uvs_by_face=None
     ):
         captured.update(
@@ -134,16 +133,23 @@ def test_parse_geometry_builds_mesh_and_properties(monkeypatch):
             material_indices=material_indices,
             uvs_by_face=uvs_by_face,
         )
-        return created
+        return "mesh data"
 
-    monkeypatch.setattr(importer, "create_mesh_object", create_mesh_object)
+    monkeypatch.setattr(importer, "create_mesh_data", create_mesh_data)
+    monkeypatch.setattr(
+        importer,
+        "create_object",
+        lambda *_args: pytest.fail("objects are created after all the meshes"),
+    )
     geometry = MultiSurface(lod="2", boundaries=[[[0, 1, 2]]])
 
-    result = parser.parse_geometry(
+    result = parser.build_geometry(
         "building-1", SimpleNamespace(type="Building"), geometry, 0
     )
 
-    assert result is created
+    assert result == importer.PreparedGeometry(
+        "0: [LoD2] building-1", geometry, "mesh data"
+    )
     assert captured == {
         "name": "0: [LoD2] building-1",
         "vertices": [(0, 0, 0), (1, 0, 0), (0, 1, 0)],
@@ -152,7 +158,89 @@ def test_parse_geometry_builds_mesh_and_properties(monkeypatch):
         "material_indices": [0],
         "uvs_by_face": None,
     }
+
+
+def test_create_geometry_object_wraps_mesh_data(monkeypatch):
+    created = FakeBlenderObject()
+    captured = {}
+
+    def create_object(name, data):
+        captured.update(name=name, data=data)
+        return created
+
+    monkeypatch.setattr(importer, "create_object", create_object)
+    prepared = importer.PreparedGeometry("geometry", MultiSurface(lod="2"), "mesh")
+
+    result = importer.CityJSONImporter.create_geometry_object(prepared)
+
+    assert result is created
+    assert captured == {"name": "geometry", "data": "mesh"}
     assert created == {"lod": "2", "type": "MultiSurface"}
+
+
+def test_unsupported_geometry_is_preserved_on_an_empty_object(monkeypatch):
+    parser = importer.CityJSONImporter("city.json", "CITY_OBJECTS")
+    monkeypatch.setattr(
+        importer,
+        "create_mesh_data",
+        lambda *_args: pytest.fail("no mesh for non-surface geometries"),
+    )
+    created = FakeBlenderObject()
+    monkeypatch.setattr(importer, "create_empty_object", lambda _name: created)
+    geometry = MultiPoint(lod="1", boundaries=[0])
+
+    prepared = parser.build_geometry(
+        "tree-1", SimpleNamespace(type="SolitaryVegetationObject"), geometry, 2
+    )
+    result = parser.create_geometry_object(prepared)
+
+    assert prepared.mesh_data is None
+    assert result is created
+    assert created["type"] == "MultiPoint"
+    assert created["lod"] == "1"
+    assert json.loads(created["cityjson_geometry"]) == geometry.to_dict()
+
+
+def test_importer_creates_all_meshes_before_any_object(monkeypatch):
+    parser = importer.CityJSONImporter("city.json", "CITY_OBJECTS", clear_scene=False)
+    parser.document = CityJSONDocument(
+        city_objects={
+            "building-1": Building(geometry=[MultiSurface(lod="1")]),
+            "building-2": Building(geometry=[MultiSurface(lod="1")]),
+        }
+    )
+    events = []
+    collection = SimpleNamespace(objects=SimpleNamespace(link=lambda _obj: None))
+    bpy.context.scene.collection = collection
+
+    def build_geometry(objid, _obj, geometry, index):
+        events.append(f"mesh {objid}")
+        return SimpleNamespace(name=f"{objid}-{index}", geometry=geometry)
+
+    def create_geometry_object(prepared):
+        events.append(f"object {prepared.name}")
+        return FakeBlenderObject(prepared.name)
+
+    def create_empty_object(name):
+        events.append(f"object {name}")
+        return FakeBlenderObject(name)
+
+    monkeypatch.setattr(parser, "load_data", lambda: None)
+    monkeypatch.setattr(parser, "prepare_vertices", lambda: None)
+    monkeypatch.setattr(parser, "build_geometry", build_geometry)
+    monkeypatch.setattr(parser, "create_geometry_object", create_geometry_object)
+    monkeypatch.setattr(importer, "create_empty_object", create_empty_object)
+    monkeypatch.setattr(importer, "get_collection", lambda _name: collection)
+
+    assert parser.execute() == {"FINISHED"}
+    assert events == [
+        "mesh building-1",
+        "mesh building-2",
+        "object building-1",
+        "object building-1-0",
+        "object building-2",
+        "object building-2-0",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -186,17 +274,23 @@ def test_importer_assigns_attributes_to_each_mesh(
     collection = SimpleNamespace(objects=SimpleNamespace(link=linked.append))
     bpy.context.scene.collection = collection
 
-    def parse_geometry(objid, _obj, geometry, index):
+    def build_geometry(_objid, _obj, geometry, index):
+        return SimpleNamespace(index=index, geometry=geometry)
+
+    def create_geometry_object(prepared):
         result = FakeBlenderObject(
-            f"geometry-{index}", type=geometry.type, lod=geometry.lod
+            f"geometry-{prepared.index}",
+            type=prepared.geometry.type,
+            lod=prepared.geometry.lod,
         )
-        result.type = geometry_types[index]
+        result.type = geometry_types[prepared.index]
         geometries.append(result)
         return result
 
     monkeypatch.setattr(parser, "load_data", lambda: None)
     monkeypatch.setattr(parser, "prepare_vertices", lambda: None)
-    monkeypatch.setattr(parser, "parse_geometry", parse_geometry)
+    monkeypatch.setattr(parser, "build_geometry", build_geometry)
+    monkeypatch.setattr(parser, "create_geometry_object", create_geometry_object)
     monkeypatch.setattr(importer, "create_empty_object", lambda _name: parent)
     monkeypatch.setattr(importer, "get_collection", lambda _name: collection)
 

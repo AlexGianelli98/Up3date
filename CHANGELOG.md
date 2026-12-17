@@ -4,6 +4,13 @@ All notable changes to Up3date are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Make importing large datasets, especially with many textured materials,
+  scale close to linearly: semantic-surface materials are looked up once per
+  surface type, texture images are loaded without scanning every loaded image,
+  and all meshes are created before any Blender object.
+
 ## [0.1.0]
 
 ### Changed

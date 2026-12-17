@@ -84,6 +84,16 @@ def test_reuse_material_factory_reuses_matching_material(material_store):
     assert not factory.check_material(existing, Semantics(type="RoofSurface"))
 
 
+def test_reuse_material_factory_looks_up_each_surface_type_once(material_store):
+    factory = ReuseMaterialFactory()
+
+    first = factory.get_material(Semantics(type="WallSurface"))
+    material_store.clear()
+
+    assert factory.get_material(Semantics(type="WallSurface")) is first
+    assert material_store == []
+
+
 def test_reuse_material_factory_rejects_untagged_blender_material(material_store):
     existing = material_store.new("WallSurface")
 

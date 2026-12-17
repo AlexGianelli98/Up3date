@@ -81,6 +81,11 @@ class BasicMaterialFactory:
 class ReuseMaterialFactory(BasicMaterialFactory):
     """A class that re-uses a material with similar semantics"""
 
+    def __init__(self) -> None:
+        # Scanning bpy.data.materials for every surface is quadratic on large
+        # datasets, so the lookup result is remembered per surface type.
+        self._materials_by_type: dict[str, BlenderMaterial] = {}
+
     @staticmethod
     def check_material(material: BlenderMaterial, surface: Semantics) -> bool:
         """Checks if the material can represent the provided surface"""
@@ -93,12 +98,14 @@ class ReuseMaterialFactory(BasicMaterialFactory):
     def get_material(self, surface: Semantics) -> BlenderMaterial:
         """Returns the material that corresponds to the semantic surface"""
 
+        cached = self._materials_by_type.get(surface.type)
+        if cached is not None:
+            return cached
+
         matches = [m for m in bpy.data.materials if self.check_material(m, surface)]
-
-        if matches:
-            return matches[0]
-
-        return self.create_material(surface)
+        material = matches[0] if matches else self.create_material(surface)
+        self._materials_by_type[surface.type] = material
+        return material
 
 
 class CityObjectTypeMaterialFactory:

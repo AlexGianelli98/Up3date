@@ -8,6 +8,7 @@ import bpy
 from .blender_types import (
     BlenderCollection,
     BlenderMaterial,
+    BlenderMesh,
     BlenderObject,
     CustomPropertyOwner,
 )
@@ -86,15 +87,19 @@ def create_empty_object(name: str) -> BlenderObject:
     return new_object
 
 
-def create_mesh_object(
+def create_mesh_data(
     name: str,
     vertices: Sequence[Sequence[float]],
     faces: Sequence[Sequence[int]],
     materials: Sequence[BlenderMaterial],
     material_indices: Sequence[int | None],
     uvs_by_face: Sequence[Sequence[tuple[float, float]] | None] | None = None,
-) -> BlenderObject:
-    """Returns a mesh blender object"""
+) -> BlenderMesh | None:
+    """Returns mesh data for the faces, or None when there are no faces.
+
+    Appending materials to a mesh makes Blender visit every existing object, so
+    bulk imports create all mesh data before any object to keep this linear.
+    """
 
     mesh_data = None
 
@@ -166,9 +171,29 @@ def create_mesh_object(
 
         mesh_data.update()
 
-    new_object = bpy.data.objects.new(blender_safe_name(name), mesh_data)
+    return mesh_data
 
-    return new_object
+
+def create_object(name: str, data: BlenderMesh | None) -> BlenderObject:
+    """Returns an object using the given mesh data, or an empty without data"""
+
+    return bpy.data.objects.new(blender_safe_name(name), data)
+
+
+def create_mesh_object(
+    name: str,
+    vertices: Sequence[Sequence[float]],
+    faces: Sequence[Sequence[int]],
+    materials: Sequence[BlenderMaterial],
+    material_indices: Sequence[int | None],
+    uvs_by_face: Sequence[Sequence[tuple[float, float]] | None] | None = None,
+) -> BlenderObject:
+    """Returns a mesh blender object"""
+
+    mesh_data = create_mesh_data(
+        name, vertices, faces, materials, material_indices, uvs_by_face
+    )
+    return create_object(name, mesh_data)
 
 
 def get_collection(collection_name: str) -> BlenderCollection:

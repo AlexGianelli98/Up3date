@@ -84,7 +84,7 @@ def test_applies_texture_material_and_uvs(tmp_path):
     assert texture_material["type"] == "WallSurface"
     assert texture_material["cityjson_texture_index"] == 0
     assert texture_material["cityjson_texture_image"] == "facade.jpg"
-    assert bpy.data.images.loaded == [(str(texture_path), True)]
+    assert bpy.data.images.loaded == [(str(texture_path), False)]
 
 
 def test_applies_cityjson_material_without_texture(tmp_path):

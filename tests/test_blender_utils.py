@@ -203,6 +203,22 @@ def test_create_mesh_object_writes_uv_layer():
     ]
 
 
+def test_create_mesh_data_does_not_create_objects():
+    bpy.data.meshes = MeshStore()
+    bpy.data.objects = ObjectStore()
+
+    mesh = scene.create_mesh_data(
+        "mesh", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], [], []
+    )
+    empty = scene.create_mesh_data("empty", [], [], [], [])
+    obj = scene.create_object("object", mesh)
+
+    assert mesh is bpy.data.meshes.created[0]
+    assert empty is None
+    assert obj.data is mesh
+    assert scene.create_object("empty", empty).data is None
+
+
 def test_bbox_combines_objects_and_restores_axis_translation():
     bpy.context.scene.world.update(
         {

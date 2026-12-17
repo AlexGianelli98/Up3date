@@ -3,6 +3,7 @@
 import json
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, TypeAlias, cast
 
@@ -14,6 +15,7 @@ from ..models.geomprimitives import (
 )
 from ..models.geomtemplates import GeometryInstance
 from .blender_types import (
+    BlenderMesh,
     BlenderObject,
 )
 from .appearance import AppearanceImporter
@@ -35,7 +37,8 @@ from .scene import (
     CITYJSON_ID_PROPERTY,
     assign_properties,
     create_empty_object,
-    create_mesh_object,
+    create_mesh_data,
+    create_object,
     get_collection,
     remove_scene_objects,
 )
@@ -56,6 +59,15 @@ MaterialFactory = (
 )
 
 GeometryModel: TypeAlias = GeometryPrimitive | GeometryInstance
+
+
+@dataclass
+class PreparedGeometry:
+    """A geometry whose mesh data exists but whose object is not created yet"""
+
+    name: str
+    geometry: GeometryModel
+    mesh_data: BlenderMesh | None = None
 
 
 class CityJSONImporter:
@@ -151,17 +163,17 @@ class CityJSONImporter:
         # Updating vertices with new translated vertices
         self.vertices = translation[0]
 
-    def parse_geometry(
+    def build_geometry(
         self, theid: str, obj: ParsedCityObject, geom: GeometryModel, index: int
-    ) -> BlenderObject:
-        """Returns a mesh object for the provided geometry"""
+    ) -> PreparedGeometry:
+        """Returns the Blender mesh data for the provided geometry.
+
+        No object is created here: see create_mesh_data for why meshes are built
+        before any object.
+        """
+        name = get_geometry_name(theid, geom, index)
         if geom.type not in {"MultiSurface", "CompositeSurface", "Solid"}:
-            geom_obj = create_empty_object(get_geometry_name(theid, geom, index))
-            geom_obj[CITYJSON_GEOMETRY_PROPERTY] = json.dumps(geom.to_dict())
-            geom_obj["type"] = geom.type
-            if hasattr(geom, "lod"):
-                geom_obj["lod"] = str(geom.lod)
-            return geom_obj
+            return PreparedGeometry(name, geom)
 
         bound = []
 
@@ -190,15 +202,24 @@ class CityJSONImporter:
             values = applied_appearance.material_indices
             uvs_by_face = applied_appearance.uvs_by_face
 
-        geom_obj = create_mesh_object(
-            get_geometry_name(theid, geom, index),
-            temp_vertices,
-            temp_bound,
-            mats,
-            values,
-            uvs_by_face,
+        mesh_data = create_mesh_data(
+            name, temp_vertices, temp_bound, mats, values, uvs_by_face
         )
+        return PreparedGeometry(name, geom, mesh_data)
 
+    @staticmethod
+    def create_geometry_object(prepared: PreparedGeometry) -> BlenderObject:
+        """Returns the Blender object for geometry prepared by build_geometry"""
+        geom = prepared.geometry
+        if geom.type not in {"MultiSurface", "CompositeSurface", "Solid"}:
+            geom_obj = create_empty_object(prepared.name)
+            geom_obj[CITYJSON_GEOMETRY_PROPERTY] = json.dumps(geom.to_dict())
+            geom_obj["type"] = geom.type
+            if hasattr(geom, "lod"):
+                geom_obj["lod"] = str(geom.lod)
+            return geom_obj
+
+        geom_obj = create_object(prepared.name, prepared.mesh_data)
         geom_obj["lod"] = str(geom.lod)
         geom_obj["type"] = geom.type
 
@@ -244,8 +265,25 @@ class CityJSONImporter:
         progress = 0
         start_import = time.time()
 
+        # Meshes are created before any object, otherwise every material
+        # assignment makes Blender visit all the objects created so far.
+        prepared_geometries: dict[str, list[PreparedGeometry]] = {}
+        for progress, (objid, obj_value) in enumerate(
+            doc.city_objects.items(), start=1
+        ):
+            obj = cast(ParsedCityObject, obj_value)
+            geometry_owner = cast(GeometryContainer, obj_value)
+            prepared_geometries[objid] = [
+                self.build_geometry(objid, obj, geometry, geometry_index)
+                for geometry_index, geometry in enumerate(geometry_owner.geometry)
+            ]
+
+            percentage = progress / progress_max * 100
+            print(f"Importing meshes: {percentage:.1f}% completed", end="\r")
+
         # Creating empty meshes for every CityObjects and linking its
         # geometries as children-meshes
+        print("\nCreating objects...")
         for progress, (objid, obj_value) in enumerate(
             doc.city_objects.items(), start=1
         ):
@@ -258,10 +296,9 @@ class CityJSONImporter:
             new_objects.append(city_object)
             city_objects[objid] = city_object
 
-            geometry_owner = cast(GeometryContainer, obj_value)
             has_mesh = False
-            for geometry_index, geometry in enumerate(geometry_owner.geometry):
-                geom_obj = self.parse_geometry(objid, obj, geometry, geometry_index)
+            for prepared in prepared_geometries.pop(objid):
+                geom_obj = self.create_geometry_object(prepared)
                 geom_obj[CITYJSON_ID_PROPERTY] = objid
                 geom_obj.parent = city_object
                 if geom_obj.type == "MESH":
@@ -273,7 +310,7 @@ class CityJSONImporter:
                 assign_properties(city_object, {"attributes": attributes})
 
             percentage = progress / progress_max * 100
-            print(f"Importing: {percentage:.1f}% completed", end="\r")
+            print(f"Creating objects: {percentage:.1f}% completed", end="\r")
 
         end_import = time.time()
 

@@ -327,7 +327,9 @@ class AppearanceImporter:
         if image_path in self.image_cache:
             return self.image_cache[image_path]
         try:
-            image = bpy.data.images.load(str(image_path), check_existing=True)
+            # image_cache already avoids duplicates; check_existing would scan
+            # every loaded image on each call, which is quadratic.
+            image = bpy.data.images.load(str(image_path), check_existing=False)
         except RuntimeError:
             print(f"Unable to load CityJSON texture image: {image_path}")
             return None
