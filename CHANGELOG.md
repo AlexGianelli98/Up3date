@@ -4,6 +4,8 @@ All notable changes to Up3date are documented here.
 
 ## [Unreleased]
 
+## [0.1.1]
+
 ### Changed
 
 - Make importing large datasets, especially with many textured materials,
